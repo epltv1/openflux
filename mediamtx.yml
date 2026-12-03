@@ -1,0 +1,24 @@
+api: yes
+apiAddress: :9997
+hls: yes
+hlsAlwaysRemux: yes
+hlsAllowOrigins: ['*']
+webrtc: yes
+webrtcAllowOrigins: ['*']
+rtmp: yes
+rtsp: yes
+srt: yes
+recordFormat: fmp4
+recordPath: /recordings/%path/%Y-%m-%d_%H-%M-%S-%f
+recordDeleteAfter: 72h
+authInternalUsers:
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: publish
+      - action: read
+      - action: playback
+      - action: api
+paths:
+  all_others:
