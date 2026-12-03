@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenFlux</title>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+<style>
+:root{--bg:#e8edee;--panel:#fff;--ink:#12242b;--mute:#5d7078;--line:#cfd9dc;--accent:#0b6b73;--live:#d4351c;--r:10px;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1a1f;--panel:#16252c;--ink:#e6eef0;--mute:#8aa0a8;--line:#27393f;--accent:#4fc3cc;--live:#ff6a4d;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "IBM Plex Sans","Segoe UI",system-ui,sans-serif}
+h1,h2{margin:0;font-weight:600}
+button,input{font:inherit;color:inherit}
+input[type=text],input[type=password]{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+input:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn{padding:8px 14px;border:1px solid var(--line);background:var(--panel);border-radius:6px;cursor:pointer}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.danger{color:var(--live)}
+header{display:flex;align-items:center;justify-content:space-between;padding:14px 24px;border-bottom:1px solid var(--line);background:var(--panel)}
+header h1{font-size:18px;letter-spacing:.2px}
+main{max-width:1100px;margin:0 auto;padding:24px}
+.summary{display:flex;gap:28px;margin-bottom:20px;color:var(--mute)}
+.summary b{display:block;font-size:26px;color:var(--ink);font-weight:600}
+.add{display:grid;grid-template-columns:1fr 2fr auto auto;gap:10px;align-items:center;background:var(--panel);padding:14px;border-radius:var(--r);margin-bottom:20px}
+.add label.chk{display:flex;gap:6px;align-items:center;white-space:nowrap}
+.err{color:var(--live);min-height:22px;margin:0 0 8px}
+table{width:100%;border-collapse:collapse;background:var(--panel);border-radius:var(--r);overflow:hidden}
+th,td{text-align:left;padding:12px 14px;border-bottom:1px solid var(--line)}
+th{font-weight:500;color:var(--mute);font-size:13px}
+tr:last-child td{border-bottom:0}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--line);margin-right:8px}
+.dot.live{background:var(--live);box-shadow:0 0 0 3px color-mix(in srgb,var(--live) 25%,transparent)}
+.mono{font-family:ui-monospace,Menlo,monospace;font-size:13px;color:var(--mute);word-break:break-all}
+.empty{padding:40px;text-align:center;color:var(--mute);background:var(--panel);border-radius:var(--r)}
+dialog{border:0;border-radius:var(--r);padding:0;width:min(760px,94vw);background:var(--panel);color:var(--ink)}
+dialog::backdrop{background:rgba(0,0,0,.55)}
+dialog .hd{display:flex;justify-content:space-between;align-items:center;padding:12px 16px}
+video{width:100%;background:#000;display:block;aspect-ratio:16/9}
+.urls{padding:12px 16px;display:grid;gap:4px}
+#login{max-width:340px;margin:12vh auto;background:var(--panel);padding:26px;border-radius:var(--r);display:grid;gap:12px}
+[hidden]{display:none!important}
+@media(max-width:720px){.add{grid-template-columns:1fr}.hide-sm{display:none}}
+</style>
+</head>
+<body>
+<form id="login" hidden>
+  <h1>Sign in to OpenFlux</h1>
+  <input type="text" id="u" placeholder="Username" autocomplete="username" required>
+  <input type="password" id="p" placeholder="Password" autocomplete="current-password" required>
+  <p class="err" id="lerr"></p>
+  <button class="btn primary">Sign in</button>
+</form>
+
+<div id="app" hidden>
+  <header><h1>OpenFlux</h1><button class="btn" id="out">Sign out</button></header>
+  <main>
+    <div class="summary">
+      <div><b id="sLive">0</b>streams live</div>
+      <div><b id="sView">0</b>viewers</div>
+      <div><b id="sTot">0</b>streams total</div>
+    </div>
+    <form class="add" id="add">
+      <input type="text" id="n" placeholder="Stream name (e.g. lobby-cam)" required pattern="[a-z0-9_-]+">
+      <input type="text" id="s" placeholder="Source URL, or leave empty to receive a push">
+      <label class="chk"><input type="checkbox" id="r"> Record</label>
+      <button class="btn primary">Add stream</button>
+    </form>
+    <p class="err" id="err"></p>
+    <div id="list"></div>
+  </main>
+</div>
+
+<dialog id="dlg">
+  <div class="hd"><h2 id="dt"></h2><button class="btn" id="dx">Close</button></div>
+  <video id="v" controls muted playsinline></video>
+  <div class="urls mono" id="du"></div>
+</dialog>
+
+<script>
+const $=id=>document.getElementById(id);
+const H=location.hostname;
+let token=sessionStorage.getItem("t")||"",timer,hls;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+async function api(path,opt={}){
+  const r=await fetch("/api/"+path,{...opt,headers:{"Content-Type":"application/json",Authorization:"Bearer "+token}});
+  if(r.status===401&&path!=="login"){signOut();throw new Error("Session expired. Sign in again.")}
+  if(r.status===204)return null;
+  const d=await r.json();if(!r.ok)throw new Error(d.error||"Request failed");return d;
+}
+function show(){const on=!!token;$("login").hidden=on;$("app").hidden=!on;if(on){load();clearInterval(timer);timer=setInterval(load,3000)}}
+function signOut(){token="";sessionStorage.removeItem("t");clearInterval(timer);show()}
+
+$("login").onsubmit=async e=>{e.preventDefault();$("lerr").textContent="";
+  try{token=(await api("login",{method:"POST",body:JSON.stringify({user:$("u").value,password:$("p").value})})).token;sessionStorage.setItem("t",token);show()}
+  catch(x){$("lerr").textContent=x.message}};
+$("out").onclick=signOut;
+
+$("add").onsubmit=async e=>{e.preventDefault();$("err").textContent="";
+  try{await api("streams",{method:"POST",body:JSON.stringify({name:$("n").value,source:$("s").value.trim(),record:$("r").checked})});e.target.reset();load()}
+  catch(x){$("err").textContent=x.message}};
+
+async function load(){
+  try{
+    const items=await api("streams");
+    $("sLive").textContent=items.filter(s=>s.live).length;
+    $("sView").textContent=items.reduce((a,s)=>a+s.viewers,0);
+    $("sTot").textContent=items.length;
+    $("list").innerHTML=items.length?`<table><thead><tr><th>Stream</th><th>Status</th><th>Viewers</th><th class="hide-sm">Bitrate</th><th class="hide-sm">Ingest</th><th></th></tr></thead><tbody>`+
+      items.map(s=>`<tr><td><b>${esc(s.name)}</b>${s.record?' <span class="mono">recording</span>':""}</td>
+      <td><span class="dot ${s.live?"live":""}"></span>${s.live?"Live":"Offline"}</td><td>${s.viewers}</td>
+      <td class="hide-sm">${s.live?s.kbps+" kbps":"-"}</td>
+      <td class="hide-sm mono">${s.source?esc(s.source):"rtmp://"+H+":1935/"+esc(s.name)}</td>
+      <td style="white-space:nowrap"><button class="btn" data-play="${esc(s.name)}">Watch</button> <button class="btn danger" data-del="${esc(s.name)}">Delete</button></td></tr>`).join("")+`</tbody></table>`
+      :`<div class="empty">No streams yet. Add one above: paste a camera or channel URL, or leave the source empty and push to the RTMP address it shows.</div>`;
+    $("err").textContent="";
+  }catch(x){$("err").textContent=x.message}
+}
+$("list").onclick=async e=>{
+  const p=e.target.dataset.play,d=e.target.dataset.del;
+  if(p)play(p);
+  if(d&&confirm("Delete stream "+d+"?")){try{await api("streams/"+d,{method:"DELETE"});load()}catch(x){$("err").textContent=x.message}}
+};
+function play(name){
+  const url=`http://${H}:8888/${name}/index.m3u8`,v=$("v");
+  $("dt").textContent=name;
+  $("du").innerHTML=`HLS: ${url}<br>WebRTC: http://${H}:8889/${name}<br>RTSP: rtsp://${H}:8554/${name}<br>RTMP: rtmp://${H}:1935/${name}`;
+  $("dlg").showModal();
+  if(hls){hls.destroy();hls=null}
+  if(v.canPlayType("application/vnd.apple.mpegurl"))v.src=url;
+  else if(window.Hls&&Hls.isSupported()){hls=new Hls({lowLatencyMode:true});hls.loadSource(url);hls.attachMedia(v)}
+  v.play().catch(()=>{});
+}
+$("dx").onclick=()=>$("dlg").close();
+$("dlg").onclose=()=>{if(hls){hls.destroy();hls=null}$("v").removeAttribute("src");$("v").load()};
+show();
+</script>
+</body>
+</html>
